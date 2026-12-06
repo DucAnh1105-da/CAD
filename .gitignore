@@ -1,0 +1,23 @@
+.venv/
+__pycache__/
+*.py[cod]
+
+# IDE
+.idea/
+
+# Python test and cache
+.pytest_cache/
+__pycache__/
+*.py[cod]
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+
+# Generated reports and build files
+reports/
+build/
+dist/
+*.egg-info/
