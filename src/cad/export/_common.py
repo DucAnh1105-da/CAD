@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from pathlib import Path
 import os
 import tempfile
+from dataclasses import dataclass
+from pathlib import Path
 
-import numpy as np
 import meshio
+import numpy as np
 
 from cad.meshing.mesh_data import MeshData
 from cad.meshing.mesh_validator import MeshValidator

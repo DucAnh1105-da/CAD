@@ -1,11 +1,13 @@
 """Gmsh-backed generator for linear, four-node tetrahedral elements."""
 
-import numpy as np
 import gmsh
+import numpy as np
+
 from cad.geometry.step_importer import ImportedGeometry
+
 from .mesh_data import MeshData
 from .mesh_settings import MeshSettings
-from .mesh_validator import MeshValidator
+from .mesh_validator import MeshValidationReport, MeshValidator
 
 
 class MeshGenerationError(RuntimeError):
@@ -16,6 +18,13 @@ class MeshGenerator:
     """Generate TET4 on the active model; StepImporter owns Gmsh lifecycle."""
 
     def generate(self, geometry: ImportedGeometry, settings: MeshSettings) -> MeshData:
+        mesh, _ = self.generate_with_report(geometry, settings)
+        return mesh
+
+    def generate_with_report(
+        self, geometry: ImportedGeometry, settings: MeshSettings
+    ) -> tuple[MeshData, MeshValidationReport]:
+        """Generate TET4 and return its validation report for the user interface."""
         if not geometry.report.passes_basic_checks:
             raise MeshGenerationError("Geometry failed basic checks: " + "; ".join(geometry.report.errors))
         if not gmsh.isInitialized():
@@ -46,7 +55,7 @@ class MeshGenerator:
         report = MeshValidator.validate(mesh)
         if not report.valid:
             raise MeshGenerationError("Generated mesh failed validation: " + "; ".join(report.errors))
-        return mesh
+        return mesh, report
 
     @staticmethod
     def _extract(model_name: str, element_size: float, algorithm: str,

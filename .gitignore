@@ -21,3 +21,6 @@ reports/
 build/
 dist/
 *.egg-info/
+
+# Verification reports
+reports/

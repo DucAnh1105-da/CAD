@@ -1,8 +1,16 @@
 """Abaqus input-deck exporter."""
 
 from pathlib import Path
-from ._common import ExportSummary, MeshExportError, target_path, validated_mesh, write_text_atomic
+
 from cad.meshing.mesh_data import MeshData
+
+from ._common import (
+    ExportSummary,
+    MeshExportError,
+    target_path,
+    validated_mesh,
+    write_text_atomic,
+)
 
 
 class InpExporter:

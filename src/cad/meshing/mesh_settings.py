@@ -1,8 +1,8 @@
 """Validated controls for first-order tetrahedral meshes."""
 
+import math
 from dataclasses import dataclass
 from enum import IntEnum
-import math
 
 
 class MeshAlgorithm(IntEnum):

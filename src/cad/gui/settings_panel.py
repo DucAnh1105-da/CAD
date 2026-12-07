@@ -4,13 +4,20 @@ from __future__ import annotations
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QLabel, QPushButton,
-    QVBoxLayout, QWidget,
+    QComboBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QGroupBox,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
 )
 
 from cad.geometry.geometry_checker import GeometryCheckReport
 from cad.meshing.mesh_data import MeshData
 from cad.meshing.mesh_settings import MeshAlgorithm, MeshSettings
+from cad.meshing.mesh_validator import MeshValidationReport
 
 
 class SettingsPanel(QGroupBox):
@@ -61,11 +68,12 @@ class ResultPanel(QGroupBox):
         self.node_label = QLabel("Nodes: —")
         self.element_label = QLabel("Elements: —")
         self.type_label = QLabel("Type: —")
+        self.quality_label = QLabel("Quality (min / mean / max): —")
         self.status_label = QLabel("Status: waiting")
 
         for label in (self.file_label, self.solid_label, self.bounds_label,
                       self.node_label, self.element_label, self.type_label,
-                      self.status_label):
+                      self.quality_label, self.status_label):
             label.setWordWrap(True)
 
         layout = QFormLayout(self)
@@ -75,6 +83,7 @@ class ResultPanel(QGroupBox):
         layout.addRow("Nodes", self.node_label)
         layout.addRow("Elements", self.element_label)
         layout.addRow("Element type", self.type_label)
+        layout.addRow("TET4 quality", self.quality_label)
         layout.addRow("State", self.status_label)
 
     def set_geometry(self, path: str, report: GeometryCheckReport) -> None:
@@ -91,13 +100,23 @@ class ResultPanel(QGroupBox):
         self.node_label.setText("Nodes: —")
         self.element_label.setText("Elements: —")
         self.type_label.setText("Type: —")
+        self.quality_label.setText("Quality (min / mean / max): —")
         self.status_label.setText("Geometry checks passed" if report.passes_basic_checks
                                   else "Geometry needs attention")
 
-    def set_mesh(self, mesh: MeshData) -> None:
+    def set_mesh(self, mesh: MeshData, report: MeshValidationReport) -> None:
         self.node_label.setText(f"Nodes: {mesh.node_count:,}")
         self.element_label.setText(f"Elements: {mesh.element_count:,}")
         self.type_label.setText("Type: TET4")
+        if report.minimum_tet_quality is None:
+            self.quality_label.setText("Quality (min / mean / max): unavailable")
+        else:
+            self.quality_label.setText(
+                "Quality (min / mean / max): "
+                f"{report.minimum_tet_quality:.3f} / "
+                f"{report.mean_tet_quality:.3f} / "
+                f"{report.maximum_tet_quality:.3f} (0–1)"
+            )
         self.status_label.setText(
             f"Mesh generated: size {mesh.element_size:g}, algorithm {mesh.algorithm}"
         )
@@ -112,4 +131,5 @@ class ResultPanel(QGroupBox):
         self.node_label.setText("Nodes: —")
         self.element_label.setText("Elements: —")
         self.type_label.setText("Type: —")
+        self.quality_label.setText("Quality (min / mean / max): —")
         self.status_label.setText("Status: waiting")

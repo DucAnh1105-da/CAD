@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
-import uuid
+from typing import Self
 
 import gmsh
 
-from .geometry_checker import GeometryCheckReport, GeometryChecker
+from .geometry_checker import GeometryChecker, GeometryCheckReport
 
 
 class GeometryImportError(RuntimeError):
@@ -99,7 +100,7 @@ class StepImporter:
             gmsh.finalize()
         self._owns_gmsh = False
 
-    def __enter__(self) -> "StepImporter":
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:

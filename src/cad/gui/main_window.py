@@ -3,25 +3,49 @@
 from __future__ import annotations
 
 import numpy as np
-import gmsh
-from PySide6.QtCore import QObject, QThread, Signal, Slot, Qt
+from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QFileDialog, QLabel, QMainWindow, QMessageBox, QMenu,
-    QSplitter, QToolBar, QToolButton, QVBoxLayout, QWidget,
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QSplitter,
+    QToolBar,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
 )
 
-from cad.geometry.step_importer import ImportedGeometry, StepImporter
+from cad.export import (
+    BdfExporter,
+    CdbExporter,
+    InpExporter,
+    MeshExportError,
+    MshExporter,
+)
+from cad.geometry.step_importer import (
+    GeometryImportError,
+    ImportedGeometry,
+    StepImporter,
+)
 from cad.meshing.mesh_data import MeshData
 from cad.meshing.mesh_generator import MeshGenerationError, MeshGenerator
 from cad.meshing.mesh_settings import MeshSettings
-from cad.export import BdfExporter, CdbExporter, InpExporter, MshExporter
+
+from .gmsh_preview import SurfacePreviewError, generate_surface_preview
+from .opengl_camera import ViewPreset
+from .opengl_geometry import MeshDisplayMode, PreparedRenderScene
 from .settings_panel import ResultPanel, SettingsPanel
 from .viewer_3d import MeshViewer
 
 
 class ModelWorker(QObject):
     geometry_ready = Signal(object, object, object)
-    mesh_ready = Signal(object)
+    mesh_ready = Signal(object, object)
+    render_scene_ready = Signal(int, object)
     status_changed = Signal(str)
     error_occurred = Signal(str)
     export_ready = Signal(object)
@@ -31,33 +55,44 @@ class ModelWorker(QObject):
         super().__init__()
         self._importer: StepImporter | None = None
         self._geometry: ImportedGeometry | None = None
+        self._preview_points = np.empty((0, 3), dtype=np.float64)
+        self._preview_triangles = np.empty((0, 3), dtype=np.int64)
+        self._scene_generation = 0
 
     @Slot(str)
     def load_step(self, path: str) -> None:
+        self._scene_generation += 1
         self._close_model()
         self.status_changed.emit("Importing STEP geometry…")
+        import_succeeded = False
         try:
             self._importer = StepImporter()
             self._geometry = self._importer.import_step(path)
             points = np.empty((0, 3), dtype=np.float64)
             triangles = np.empty((0, 3), dtype=np.int64)
             try:
-                gmsh.model.setCurrent(self._geometry.model_name)
-                extents = self._geometry.report.extents or (1.0, 1.0, 1.0)
-                gmsh.option.setNumber("Mesh.MeshSizeMax", max(extents) / 35.0)
-                gmsh.model.mesh.generate(2)
-                points, triangles = self._surface_triangles()
-            except Exception as exc:
+                points, triangles = generate_surface_preview(self._geometry)
+            except SurfacePreviewError as exc:
                 self.status_changed.emit(f"Geometry loaded; surface preview unavailable: {exc}")
+            self._preview_points = np.array(points, dtype=np.float64, copy=True)
+            self._preview_triangles = np.array(triangles, dtype=np.int64, copy=True)
+            scene = PreparedRenderScene.from_arrays(
+                self._preview_points, self._preview_triangles
+            )
+            self.render_scene_ready.emit(self._scene_generation, scene)
             self.geometry_ready.emit(self._geometry, points, triangles)
             self.status_changed.emit(
                 "Geometry imported and checked"
                 if self._geometry.report.passes_basic_checks
                 else "; ".join(self._geometry.report.errors)
             )
-        except Exception as exc:
-            self._close_model()
+            import_succeeded = True
+        except (GeometryImportError, RuntimeError, ValueError) as exc:
             self.error_occurred.emit(str(exc))
+        finally:
+            # Also release Gmsh state if an unexpected exception escapes this worker slot.
+            if not import_succeeded:
+                self._close_model()
 
     @Slot(object)
     def generate_mesh(self, settings: MeshSettings) -> None:
@@ -66,15 +101,21 @@ class ModelWorker(QObject):
             return
         self.status_changed.emit("Generating 3D TET4 mesh…")
         try:
-            mesh = MeshGenerator().generate(self._geometry, settings)
-            self.mesh_ready.emit(mesh)
+            mesh, report = MeshGenerator().generate_with_report(self._geometry, settings)
+            scene = PreparedRenderScene.from_arrays(
+                self._preview_points,
+                self._preview_triangles,
+                mesh.node_tags,
+                mesh.node_coordinates,
+                mesh.tetrahedra,
+            )
+            self.render_scene_ready.emit(self._scene_generation, scene)
+            self.mesh_ready.emit(mesh, report)
             self.status_changed.emit(
                 f"Mesh ready: {mesh.node_count:,} nodes, {mesh.element_count:,} TET4 elements"
             )
-        except MeshGenerationError as exc:
+        except (MeshGenerationError, ValueError) as exc:
             self.error_occurred.emit(str(exc))
-        except Exception as exc:
-            self.error_occurred.emit(f"Unexpected meshing error: {exc}")
 
     @Slot(object, str, str)
     def export_mesh(self, mesh: MeshData, file_format: str, path: str) -> None:
@@ -88,11 +129,12 @@ class ModelWorker(QObject):
             result = exporters[file_format].export(mesh, path)
             self.export_ready.emit(result)
             self.status_changed.emit(f"Exported {result.file_format}: {result.path}")
-        except Exception as exc:
+        except (KeyError, MeshExportError, OSError, ValueError) as exc:
             self.error_occurred.emit(str(exc))
 
     @Slot()
     def clear_model(self) -> None:
+        self._scene_generation += 1
         self._close_model()
         self.status_changed.emit("Model cleared")
 
@@ -107,31 +149,8 @@ class ModelWorker(QObject):
             self._importer.close()
         self._importer = None
         self._geometry = None
-
-    @staticmethod
-    def _surface_triangles() -> tuple[np.ndarray, np.ndarray]:
-        node_tags, coordinates, _ = gmsh.model.mesh.getNodes()
-        tags = np.asarray(node_tags, dtype=np.int64)
-        points = np.asarray(coordinates, dtype=np.float64).reshape((-1, 3))
-        order = np.argsort(tags)
-        sorted_tags = tags[order]
-        element_types, _, nodes_by_type = gmsh.model.mesh.getElements(2)
-        triangle_parts: list[np.ndarray] = []
-        for element_type, raw_nodes in zip(element_types, nodes_by_type):
-            name, dim, _, count, _, _ = gmsh.model.mesh.getElementProperties(int(element_type))
-            if dim != 2:
-                continue
-            connectivity = np.asarray(raw_nodes, dtype=np.int64).reshape((-1, count))
-            indices = np.searchsorted(sorted_tags, connectivity)
-            if count == 3:
-                triangle_parts.append(indices)
-            elif count == 4:
-                triangle_parts.append(indices[:, (0, 1, 2)])
-                triangle_parts.append(indices[:, (0, 2, 3)])
-        triangles = (np.concatenate(triangle_parts, axis=0) if triangle_parts
-                     else np.empty((0, 3), dtype=np.int64))
-        return points[order], triangles
-
+        self._preview_points = np.empty((0, 3), dtype=np.float64)
+        self._preview_triangles = np.empty((0, 3), dtype=np.int64)
 
 class MainWindow(QMainWindow):
     open_requested = Signal(str)
@@ -146,6 +165,10 @@ class MainWindow(QMainWindow):
         self.resize(1280, 820)
         self._geometry: ImportedGeometry | None = None
         self._mesh: MeshData | None = None
+        self._scene_generation = 0
+        self._awaiting_geometry = False
+        self._pending_render_scene: PreparedRenderScene | None = None
+        self._pending_render_generation: int | None = None
 
         self.viewer = MeshViewer()
         self.settings = SettingsPanel()
@@ -185,6 +208,18 @@ class MainWindow(QMainWindow):
         toolbar.addWidget(self.export_button)
         reset_action = toolbar.addAction("Reset View")
         reset_action.triggered.connect(self.viewer.reset_view)
+        fit_action = toolbar.addAction("Fit Model")
+        fit_action.triggered.connect(self.viewer.fit_model)
+        toolbar.addWidget(QComboBox())
+        self.mesh_mode_combo = toolbar.widgetForAction(toolbar.actions()[-1])
+        self.mesh_mode_combo.setToolTip("Mesh display mode")
+        self.mesh_mode_combo.addItems([mode.value for mode in MeshDisplayMode])
+        self.mesh_mode_combo.currentTextChanged.connect(self.viewer.set_mesh_display_mode)
+        toolbar.addWidget(QComboBox())
+        self.view_preset_combo = toolbar.widgetForAction(toolbar.actions()[-1])
+        self.view_preset_combo.setToolTip("Camera view")
+        self.view_preset_combo.addItems([preset.value for preset in ViewPreset])
+        self.view_preset_combo.currentTextChanged.connect(self.viewer.set_view_preset)
         clear_action = toolbar.addAction("Clear Model")
         clear_action.triggered.connect(self._clear_model)
 
@@ -199,9 +234,15 @@ class MainWindow(QMainWindow):
         self.show_mesh_checkbox.setEnabled(False)
         self.show_geometry_checkbox.toggled.connect(self._update_visibility)
         self.show_mesh_checkbox.toggled.connect(self._update_visibility)
+        self.show_geometry_edges_checkbox = QCheckBox("Show geometry edges")
+        self.show_geometry_edges_checkbox.setEnabled(False)
+        self.show_geometry_edges_checkbox.toggled.connect(
+            self.viewer.set_geometry_edges_visible
+        )
         side_layout.addWidget(self.settings)
         side_layout.addWidget(self.show_geometry_checkbox)
         side_layout.addWidget(self.show_mesh_checkbox)
+        side_layout.addWidget(self.show_geometry_edges_checkbox)
         side_layout.addWidget(self.results)
         side_layout.addStretch(1)
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -214,6 +255,9 @@ class MainWindow(QMainWindow):
         self._thread = QThread(self)
         self._worker = ModelWorker()
         self._worker.moveToThread(self._thread)
+        self.open_requested.connect(
+            self._record_open_request, Qt.ConnectionType.DirectConnection
+        )
         self.open_requested.connect(self._worker.load_step, Qt.ConnectionType.QueuedConnection)
         self.mesh_requested.connect(self._worker.generate_mesh, Qt.ConnectionType.QueuedConnection)
         self.export_requested.connect(self._worker.export_mesh, Qt.ConnectionType.QueuedConnection)
@@ -221,9 +265,11 @@ class MainWindow(QMainWindow):
         self.shutdown_requested.connect(self._worker.shutdown, Qt.ConnectionType.QueuedConnection)
         self._worker.geometry_ready.connect(self._on_geometry_ready)
         self._worker.mesh_ready.connect(self._on_mesh_ready)
+        self._worker.render_scene_ready.connect(self._on_render_scene_ready)
         self._worker.export_ready.connect(self._on_export_ready)
         self._worker.status_changed.connect(self._on_status)
         self._worker.error_occurred.connect(self._on_error)
+        self.viewer.initialization_failed.connect(self._on_viewer_error)
         self._thread.start()
 
     def _open_step(self) -> None:
@@ -235,11 +281,19 @@ class MainWindow(QMainWindow):
         self._mesh = None
         self._geometry = None
         self.viewer.clear()
+        self.show_geometry_edges_checkbox.setChecked(False)
+        self.show_geometry_edges_checkbox.setEnabled(False)
         self.settings.set_geometry_loaded(False)
         self.generate_action.setEnabled(False)
         self.export_button.setEnabled(False)
         self.results.set_status("Importing geometry…")
         self.open_requested.emit(path)
+
+    def _record_open_request(self, _path: str) -> None:
+        self._scene_generation += 1
+        self._awaiting_geometry = True
+        self._pending_render_scene = None
+        self._pending_render_generation = None
 
     def _start_meshing(self, settings: MeshSettings | None = None) -> None:
         try:
@@ -249,6 +303,7 @@ class MainWindow(QMainWindow):
                     self.settings.algorithm_box.currentData(),
                 )
             self._mesh = None
+            self.viewer.clear_mesh()
             self.export_button.setEnabled(False)
             self.results.set_status("Generating TET4 mesh…")
             self.mesh_requested.emit(settings)
@@ -258,24 +313,45 @@ class MainWindow(QMainWindow):
     def _on_geometry_ready(
         self, geometry: ImportedGeometry, points: np.ndarray, triangles: np.ndarray
     ) -> None:
+        if self._awaiting_geometry:
+            if self._pending_render_generation != self._scene_generation:
+                return
+            self._awaiting_geometry = False
+            if self._pending_render_scene is not None:
+                self.viewer.set_prepared_scene(self._pending_render_scene)
+            self._pending_render_scene = None
+            self._pending_render_generation = None
         self._geometry = geometry
         self._mesh = None
-        self.viewer.set_geometry(points, triangles)
+        self.viewer.set_geometry_source(points, triangles)
         self.results.set_geometry(str(geometry.source_path), geometry.report)
         self.settings.set_geometry_loaded(geometry.report.passes_basic_checks)
         self.generate_action.setEnabled(geometry.report.passes_basic_checks)
         self.show_geometry_checkbox.setEnabled(True)
         self.show_geometry_checkbox.setChecked(True)
+        self.show_geometry_edges_checkbox.setEnabled(True)
         self.show_mesh_checkbox.setEnabled(False)
         self.show_mesh_checkbox.setChecked(False)
 
-    def _on_mesh_ready(self, mesh: MeshData) -> None:
+    def _on_mesh_ready(self, mesh: MeshData, report) -> None:
+        if self._awaiting_geometry:
+            return
         self._mesh = mesh
-        self.viewer.set_mesh(mesh)
-        self.results.set_mesh(mesh)
+        self.viewer.set_mesh_source(mesh)
+        self.results.set_mesh(mesh, report)
         self.export_button.setEnabled(True)
         self.show_mesh_checkbox.setEnabled(True)
         self.show_mesh_checkbox.setChecked(True)
+
+    @Slot(object)
+    def _on_render_scene_ready(self, generation: int, scene: PreparedRenderScene) -> None:
+        if generation != self._scene_generation:
+            return
+        if self._awaiting_geometry:
+            self._pending_render_scene = scene
+            self._pending_render_generation = generation
+            return
+        self.viewer.set_prepared_scene(scene)
 
     def _update_visibility(self) -> None:
         self.viewer.set_visibility(
@@ -317,8 +393,16 @@ class MainWindow(QMainWindow):
         self.results.set_status(message)
         QMessageBox.critical(self, "CAD meshing error", message)
 
+    def _on_viewer_error(self, message: str) -> None:
+        self.statusBar().showMessage(f"3D view unavailable: {message}")
+        self.results.set_status(f"3D view unavailable: {message}")
+
     def _clear_model(self) -> None:
         self.clear_requested.emit()
+        self._scene_generation += 1
+        self._awaiting_geometry = True
+        self._pending_render_scene = None
+        self._pending_render_generation = None
         self._geometry = None
         self._mesh = None
         self.viewer.clear()
@@ -328,6 +412,8 @@ class MainWindow(QMainWindow):
         self.export_button.setEnabled(False)
         self.show_geometry_checkbox.setChecked(False)
         self.show_geometry_checkbox.setEnabled(False)
+        self.show_geometry_edges_checkbox.setEnabled(False)
+        self.show_geometry_edges_checkbox.setChecked(False)
         self.show_mesh_checkbox.setChecked(False)
         self.show_mesh_checkbox.setEnabled(False)
 
@@ -335,6 +421,7 @@ class MainWindow(QMainWindow):
         if self._thread.isRunning():
             self.shutdown_requested.emit()
             self._thread.wait()
+        self.viewer.close()
         event.accept()
 
 

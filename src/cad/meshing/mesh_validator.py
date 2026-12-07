@@ -1,8 +1,10 @@
 """Structural and geometric validation for TET4 meshes."""
 
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
+
 import numpy as np
+
 from .mesh_data import MeshData
 
 
@@ -14,6 +16,9 @@ class MeshValidationReport:
     element_count: int
     minimum_tet_volume: float | None
     maximum_tet_volume: float | None
+    minimum_tet_quality: float | None = None
+    mean_tet_quality: float | None = None
+    maximum_tet_quality: float | None = None
 
 
 class MeshValidator:
@@ -55,6 +60,7 @@ class MeshValidator:
             errors.append("Recorded element size must be finite and positive.")
 
         minimum = maximum = None
+        quality_min = quality_mean = quality_max = None
         if shapes_ok and nodes.size and tets.size and np.isfinite(coords).all():
             order = np.argsort(nodes)
             sorted_tags, sorted_coords = nodes[order], coords[order]
@@ -74,10 +80,34 @@ class MeshValidator:
                 tolerance = max(diagonal ** 3 * 1e-14, np.finfo(float).tiny)
                 if not np.isfinite(volumes).all():
                     errors.append("Tetrahedron volumes contain non-finite values.")
-                elif np.any(volumes <= tolerance):
-                    errors.append(f"Mesh contains zero-volume or near-degenerate tetrahedra (threshold {tolerance:.3g}).")
                 else:
                     minimum, maximum = float(volumes.min()), float(volumes.max())
+                    if np.any(volumes <= tolerance):
+                        errors.append(
+                            "Mesh contains zero-volume or near-degenerate tetrahedra "
+                            f"(threshold {tolerance:.3g})."
+                        )
 
-        return MeshValidationReport(not errors, tuple(errors), int(nodes.size),
-                                    int(elements.size), minimum, maximum)
+                    # Dimensionless mean-ratio quality: 1 is regular and 0 is degenerate.
+                    edge_pairs = ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))
+                    edge_square_sum = np.zeros(volumes.shape, dtype=np.float64)
+                    for left, right in edge_pairs:
+                        edge = points[:, left] - points[:, right]
+                        edge_square_sum += np.einsum("ij,ij->i", edge, edge)
+                    qualities = np.zeros(volumes.shape, dtype=np.float64)
+                    usable = edge_square_sum > 0
+                    qualities[usable] = (
+                        12.0 * np.power(3.0 * volumes[usable], 2.0 / 3.0)
+                        / edge_square_sum[usable]
+                    )
+                    if np.isfinite(qualities).all():
+                        quality_min = float(qualities.min())
+                        quality_mean = float(qualities.mean())
+                        quality_max = float(qualities.max())
+                    else:
+                        errors.append("Tetrahedron quality values contain non-finite values.")
+
+        return MeshValidationReport(
+            not errors, tuple(errors), int(nodes.size), int(elements.size),
+            minimum, maximum, quality_min, quality_mean, quality_max,
+        )

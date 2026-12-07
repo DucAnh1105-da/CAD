@@ -1,6 +1,7 @@
 """Mesh data contract for the mesher, viewer and exporters."""
 
 from dataclasses import dataclass
+
 import numpy as np
 from numpy.typing import NDArray
 
