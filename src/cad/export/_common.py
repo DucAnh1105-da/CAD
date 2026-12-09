@@ -7,7 +7,6 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-import meshio
 import numpy as np
 
 from cad.meshing.mesh_data import MeshData
@@ -42,8 +41,10 @@ def target_path(path: str | Path, extension: str) -> Path:
     return result.resolve()
 
 
-def meshio_mesh(mesh: MeshData) -> meshio.Mesh:
+def meshio_mesh(mesh: MeshData):
     """Convert Gmsh tags to zero-based row indices required by meshio."""
+    import meshio  # imported lazily: only the MSH exporter needs meshio
+
     order = np.argsort(mesh.node_tags)
     sorted_tags = mesh.node_tags[order]
     connectivity = np.searchsorted(sorted_tags, mesh.tetrahedra)
@@ -82,6 +83,8 @@ def write_meshio_atomic(path: Path, mesh: MeshData, file_format: str) -> None:
             delete=False
         ) as stream:
             temporary = stream.name
+        import meshio
+
         meshio.write(temporary, meshio_mesh(mesh), file_format=file_format)
         os.replace(temporary, path)
     except Exception:
