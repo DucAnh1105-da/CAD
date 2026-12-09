@@ -1,6 +1,6 @@
 # 3D Mesh Generator
 
-Desktop application for importing a single mechanical part from STEP, checking its solids, creating a first-order tetrahedral mesh, viewing the result in a native PySide6 OpenGL viewport, and exporting the mesh. It does not assign engineering materials or loads, and it does not run a finite-element solver.
+Desktop application for importing a single mechanical part from STEP, checking its solids, creating a first-order tetrahedral mesh, viewing the result in a native PySide6 OpenGL viewport, and exporting the mesh. It does not assign engineering materials or loads, and it does not run a finite-element solver. Version 0.1.1 adds a parametric structured mesher for stepped shafts (`cad.meshing.StructuredShaftMesher`) and lazy imports so the mesh validator and CDB/INP/BDF exporters work without Gmsh.
 
 ## Requirements
 
@@ -84,9 +84,21 @@ pwsh -NoProfile -File .\verify.ps1 -PythonPath .\.venv-cad\Scripts\pythonw.exe
 if ($LASTEXITCODE -eq 0) { throw "Verifier unexpectedly returned success." }
 ```
 
+## Structured shaft meshing (version 0.1.1)
+
+```python
+from cad.meshing import MeshValidator, ShaftSegment, StructuredShaftMesher
+from cad.export import InpExporter
+
+mesh = StructuredShaftMesher([ShaftSegment(-15, 15, 90), ShaftSegment(15, 132, 92)], 6.0, "shaft").generate()
+print(MeshValidator.validate(mesh).mean_tet_quality)
+InpExporter.export(mesh, "shaft.inp")
+```
+
 ## Project layout
 
 - `src/cad/geometry/`: STEP import and geometry checks
 - `src/cad/meshing/`: settings, mesh data, Gmsh generator, and validator
 - `src/cad/gui/`: PySide6 window, worker thread, settings/results panels, and OpenGL renderer
 - `src/cad/export/`: separate exporters for each mesh format
+- `src/cad/meshing/structured.py`: parametric structured TET4 meshers (stepped shaft, box)
